@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Keuangan — SPMB Mudacil</title>
+<link rel="stylesheet" href="assets/css/style.css?v=20261101">
+<style>
+.bungkus { max-width: 720px; }
+table.tb { width:100%; border-collapse:collapse; font-size:.78rem; }
+table.tb th { text-align:left; padding:8px 6px; color:var(--tinta-samar); font-size:.68rem; text-transform:uppercase; border-bottom:1px solid var(--garis); }
+table.tb td { padding:9px 6px; border-bottom:1px solid var(--garis-lembut); }
+table.tb tr[data-no]:hover td { background:var(--hijau-50); cursor:pointer; }
+.kr { background:var(--panel); border:1px solid var(--garis); border-radius:var(--radius-kecil); padding:12px; text-align:center; cursor:pointer; }
+.kr .a { font-size:1.4rem; font-weight:800; color:var(--hijau-700); } .kr .l { font-size:.68rem; color:var(--tinta-lembut); font-weight:700; }
+.kr.sorot { background:var(--amber-100); border-color:#f0dfa8; } .kr.sorot .a { color:var(--amber-800); }
+.bi { display:flex; justify-content:space-between; gap:10px; padding:6px 0; border-bottom:1px solid var(--garis-lembut); font-size:.8rem; }
+.bi span:last-child { font-weight:700; text-align:right; }
+.chips { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+.chip { padding:6px 10px; font-size:.7rem; border-radius:999px; }
+.chip.aktif { background:var(--hijau-600); color:#fff; border-color:var(--hijau-600); }
+h3.jd { margin:16px 0 8px; }
+</style>
+</head>
+<body>
+<div class="bungkus">
+    <div class="kop">
+        <div class="lambang">S</div>
+        <div>
+            <div class="nama-sistem" id="txtNamaAplikasi">SPMB<span>Mudacil</span></div>
+            <div class="nama-sekolah" id="txtNamaSekolah">Keuangan</div>
+        </div>
+    </div>
+    <div id="areaMuat" class="pemuat"><div class="spinner"></div>Memuat data keuangan…</div>
+    <div id="areaKonten" style="display:none;"></div>
+</div>
+<script src="assets/js/config.js"></script>
+<script src="assets/js/api.js?v=20261212"></script>
+<script src="assets/js/ui.js?v=20261101"></script>
+<script>
+let sesi = {}, cfg = {}, D = { pendaftar: [], transaksi: [] }, P = {}, T = {}, view = "beranda", noAktif = null, siap = false;
+const F = { status: "", cari: "", bayar: "", page: 1 };
+const R = UI.formatRupiah, E = UI.escapeHtml, $ = function (i) { return document.getElementById(i); };
+const p2 = function (n) { return String(n).padStart(2, "0"); };
+function hari(x) { const d = new Date(x); return isNaN(d) ? "" : d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate()); }
+function tglEf(t) { return t.tglKonf || t.tanggal; } // tanggal uang dianggap sah (bukan tanggal upload)
+function labelStatus(p) { if (p.status === "Selesai") return "Diterima"; if (p.status === "Daftar Ulang") return p.lunas ? "Lunas (belum diterima)" : "Menunggu Daftar Ulang"; return p.status || "-"; }
+// Tiap pendaftar masuk TEPAT SATU kategori (jumlah semua kategori = total pendaftar).
+function kat(p) { if (p.status === "Selesai") return "diterima"; if (p.lunas) return "lunas"; if (p.adaDU) return "cicil"; if (p.total > 0) return "dp"; return "belum"; }
+const KAT_LABEL = { belum: "Belum bayar", dp: "Sudah DP", cicil: "Sudah daftar ulang (mencicil)", lunas: "Lunas (belum diterima)", diterima: "Diterima" };
+
+function index() {
+    P = {}; T = {};
+    D.pendaftar.forEach(function (p) { P[p.no] = p; });
+    D.transaksi.forEach(function (t) { (T[t.no] = T[t.no] || []).push(t); });
+    Object.keys(T).forEach(function (k) { T[k].sort(function (a, b) { return new Date(tglEf(a)) - new Date(tglEf(b)); }); });
+}
+function teksBayar(p) {
+    let h = p.total > 0 ? "<strong>" + R(p.total) + "</strong>" : (p.lunas ? "Gratis (potongan)" : "belum");
+    if (p.menunggu) h += ' <span class="badge amber">+' + p.menunggu + " butuh konfirmasi</span>";
+    return h;
+}
+function rekTeks() {
+    return [cfg.REKENING_1, cfg.REKENING_2].filter(Boolean).map(function (r) { const a = r.split(","); return a.length >= 3 ? a[0].trim() + " " + a[1].trim() + " a.n. " + a.slice(2).join(",").trim() : r; }).join(" / ");
+}
+
+async function mulai() {
+    if (!API.sesiInfo().adaToken) { location.href = "login_keuangan.html"; return; }
+    try {
+        const r = await Promise.all([API.verifyToken(), API.getConfig()]);
+        if (!r[0].ok || (r[0].data.role !== "admin" && r[0].data.role !== "petugas")) { API.hapusSesiLokal(); location.href = "login_keuangan.html"; return; }
+        sesi = r[0].data; cfg = (r[1].ok && r[1].data) || {};
+        if (cfg.NAMA_APLIKASI) $("txtNamaAplikasi").innerHTML = cfg.NAMA_APLIKASI;
+        kerangka();
+        await muat(false);
+        $("areaMuat").style.display = "none"; $("areaKonten").style.display = "block";
+    } catch (err) { $("areaMuat").innerHTML = '<div class="pesan-error-umum tampil">Error jaringan: ' + E(err.message) + "</div>"; }
+}
+async function muat(paksa) {
+    if (paksa) API.swrHapus("KEU");
+    await API.swr("KEU", function () { return API.adminKeuangan(); }, function (res) {
+        if (!res.ok) { $("isi").innerHTML = '<div class="pesan-error-umum tampil">' + E(res.pesan) + "</div>"; return; }
+        D = res.data; index(); siap = true; gambar();
+    }, 30 * 60 * 1000);
+}
+function keluar() { API.hapusSesiLokal(); API.logout().catch(function () {}); location.href = "login_keuangan.html"; }
+function kerangka() {
+    $("areaKonten").innerHTML = `
+    <div style="padding:16px 16px 0;"><div class="hero-gelap" style="padding:14px 16px;"><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div><span class="badge amber">KEUANGAN</span><div style="font-weight:800; margin-top:6px;">${E(sesi.nama || sesi.userId || "-")}</div></div>
+        <div style="display:flex; gap:6px;"><a class="tombol gelap" href="sekolah.html" style="padding:6px 10px; font-size:.7rem;">Dashboard Sekolah</a>
+        <button type="button" class="gelap" id="btnKeluar" style="padding:6px 10px; font-size:.7rem;">${UI.ikon("keluar")} Keluar</button></div></div></div></div>
+    <div style="padding:0 16px 16px;">
+        <div class="tab-bar" style="--kolom-tab:2;"><button type="button" class="tab-btn" data-tab="beranda">${UI.ikon("beranda")}<span>Beranda</span></button><button type="button" class="tab-btn" data-tab="pendaftar">${UI.ikon("kelompok")}<span>Pendaftar</span></button></div>
+        <div id="isi"><div class="pemuat"><div class="spinner"></div>Memuat…</div></div></div>`;
+    $("btnKeluar").addEventListener("click", keluar);
+    document.querySelectorAll(".tab-btn").forEach(function (b) { b.addEventListener("click", function () { view = b.dataset.tab; noAktif = null; gambar(); }); });
+    $("isi").addEventListener("click", klik);
+}
+function gambar() {
+    if (!siap) return;
+    document.querySelectorAll(".tab-btn").forEach(function (b) { b.classList.toggle("aktif", b.dataset.tab === (view === "detail" ? "pendaftar" : view)); });
+    if (view === "beranda") gBeranda(); else if (view === "detail" && P[noAktif]) gDetail(); else { view = "pendaftar"; gPendaftar(); }
+}
+
+// ---------------- BERANDA ----------------
+function gBeranda() {
+    const c = { belum: 0, dp: 0, cicil: 0, lunas: 0, diterima: 0 }, kelas = {}, mt = {}, jn = {};
+    let bs = 0, bt = 0, bn = 0, tag = 0, ter = 0, pot = 0, tol = 0, hi = 0, tj = 0;
+    const hrIni = hari(new Date()), bts = Date.now() - 7 * 864e5;
+    D.pendaftar.forEach(function (p) {
+        c[kat(p)]++; if (p.menunggu) { bs++; bt += p.menunggu; bn += p.nomMenunggu; }
+        tag += p.ambang; ter += p.total; pot += p.potongan; tol += p.ditolak;
+        const k = kelas[p.kelas || "-"] = kelas[p.kelas || "-"] || { n: 0, tag: 0, ter: 0 }; k.n++; k.tag += p.ambang; k.ter += p.total;
+    });
+    D.transaksi.filter(function (t) { return t.status === "Dikonfirmasi"; }).forEach(function (t) {
+        mt[t.metode] = (mt[t.metode] || 0) + t.nominal; jn[t.jenis] = (jn[t.jenis] || 0) + t.nominal;
+        const d = tglEf(t); if (hari(d) === hrIni) hi += t.nominal; if (new Date(d).getTime() >= bts) tj += t.nominal;
+    });
+    const tunggak = D.pendaftar.filter(function (p) { return p.total > 0 && !p.lunas && p.status !== "Selesai"; }).map(function (p) {
+        const tx = (T[p.no] || []).filter(function (t) { return t.status === "Dikonfirmasi"; }); const last = tx.length ? tglEf(tx[tx.length - 1]) : null;
+        return { p: p, hr: last ? Math.floor((Date.now() - new Date(last)) / 864e5) : 0 };
+    }).sort(function (a, b) { return b.hr - a.hr; });
+    const tpl = cfg.WA_TEMPLATE_TAGIH || "Assalamu'alaikum bapak/ibu wali dari {nama_pendaftar} (No. Reg {no_pendaftaran}). Kami mengingatkan sisa biaya pendaftaran Rp{sisa}. Terima kasih.";
+    const kt = function (k) { return `<div class="kr" data-act="kat" data-k="${k}"><div class="a">${c[k]}</div><div class="l">${KAT_LABEL[k]}</div></div>`; };
+    $("isi").innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin:10px 0;"><h3 style="margin:0;">Ringkasan Keuangan</h3><button type="button" data-act="refresh" style="padding:6px 10px; font-size:.7rem;">Perbarui</button></div>
+    <div class="grid-2"><div class="kr sorot" data-act="butuh"><div class="a">${bs}</div><div class="l">Butuh konfirmasi (${bt} transaksi · ${R(bn)})</div></div>
+        <div class="kr" data-act="kat" data-k=""><div class="a">${D.pendaftar.length}</div><div class="l">Total pendaftar</div></div></div>
+    <h3 class="jd">Posisi Pembayaran Pendaftar</h3>
+    <div class="grid-2">${kt("belum")}${kt("dp")}</div><div style="height:8px;"></div><div class="grid-2">${kt("cicil")}${kt("lunas")}</div><div style="height:8px;"></div><div class="grid-2">${kt("diterima")}<div class="kr" style="cursor:default;"><div class="a">${tol}</div><div class="l">Transaksi ditolak</div></div></div>
+    <div class="teks-kecil" style="margin-top:6px;">Setiap pendaftar masuk satu kategori. Lunas = sudah bayar penuh atau potongan penuh; Diterima = sudah ditandai petugas/bendahara.</div>
+    <h3 class="jd">Uang</h3><div class="kartu">
+        <div class="bi"><span>Uang masuk (terkonfirmasi)</span><span>${R(ter)}</span></div>
+        <div class="bi"><span>Total tagihan (setelah potongan)</span><span>${R(tag)}</span></div>
+        <div class="bi"><span>Sisa tagihan</span><span style="color:var(--merah);">${R(Math.max(0, tag - ter))}</span></div>
+        <div class="bi"><span>Terkumpul</span><span>${tag ? Math.round(ter / tag * 100) : 0}%</span></div>
+        <div class="bi"><span>Menunggu konfirmasi</span><span>${R(bn)}</span></div>
+        <div class="bi"><span>Total potongan diberikan</span><span>${R(pot)}</span></div>
+        <div class="bi"><span>Per metode</span><span>${Object.keys(mt).map(function (k) { return E(k) + " " + R(mt[k]); }).join(" · ") || "-"}</span></div>
+        <div class="bi"><span>Per jenis</span><span>${Object.keys(jn).map(function (k) { return E(k) + " " + R(jn[k]); }).join(" · ") || "-"}</span></div>
+        <div class="bi"><span>Masuk hari ini</span><span>${R(hi)}</span></div>
+        <div class="bi"><span>Masuk 7 hari terakhir</span><span>${R(tj)}</span></div></div>
+    <h3 class="jd">Per Kelas Peminatan</h3><div class="kartu" style="overflow-x:auto;"><table class="tb"><thead><tr><th>Kelas</th><th>Siswa</th><th>Tagihan</th><th>Terkumpul</th><th>Sisa</th></tr></thead><tbody>${Object.keys(kelas).map(function (k) { const o = kelas[k]; return `<tr><td>${E(k)}</td><td>${o.n}</td><td>${R(o.tag)}</td><td>${R(o.ter)}</td><td>${R(Math.max(0, o.tag - o.ter))}</td></tr>`; }).join("")}</tbody></table></div>
+    <h3 class="jd">Tunggakan (sudah bayar sebagian)</h3><div class="kartu">${tunggak.length ? tunggak.slice(0, 30).map(function (x) {
+        const msg = UI.isiTemplate(tpl, { nama_pendaftar: x.p.nama, no_pendaftaran: x.p.no, sisa: x.p.sisa.toLocaleString("id-ID") }) + (rekTeks() ? " Rekening: " + rekTeks() : "");
+        return `<div class="bi" style="align-items:center;"><span style="flex:1;"><strong style="cursor:pointer;" data-act="buka" data-no="${E(x.p.no)}">${E(x.p.nama)}</strong><br><span class="teks-kecil">${E(x.p.no)} · sisa ${R(x.p.sisa)} · ${x.hr} hari sejak bayar terakhir</span></span>${x.p.hp ? `<a class="tombol tombol-wa" target="_blank" rel="noreferrer" href="${UI.linkWA(x.p.hp, "", msg)}">${UI.ikon("wa")} Tagih</a>` : ""}</div>`;
+    }).join("") + (tunggak.length > 30 ? `<div class="teks-kecil">+${tunggak.length - 30} lainnya (lihat tab Pendaftar, filter Sebagian).</div>` : "") : '<div class="teks-lembut">Tidak ada tunggakan.</div>'}</div>
+    <h3 class="jd">Laporan &amp; Ekspor</h3><div class="kartu">
+        <div style="display:flex; gap:8px;"><input type="date" id="tglLap" value="${hrIni}" style="flex:1;"><button type="button" class="utama" data-act="lapHarian">Cetak Laporan Harian</button></div>
+        <button type="button" class="blok" data-act="csv" style="margin-top:8px;">${UI.ikon("unggah")} Ekspor CSV Transaksi</button></div>
+    <div class="teks-kecil" style="margin-top:8px;">Diperbarui: ${UI.formatTanggal(D.diperbarui)}</div>`;
+}
+
+// ---------------- PENDAFTAR ----------------
+function saring() {
+    const q = F.cari.toLowerCase();
+    let rows = D.pendaftar.filter(function (p) {
+        if (F.status && p.status !== F.status) return false;
+        if (F.bayar === "butuh" && !p.menunggu) return false;
+        if (F.bayar === "sebagian" && !(kat(p) === "dp" || kat(p) === "cicil")) return false;
+        if (["belum", "lunas", "diterima"].indexOf(F.bayar) !== -1 && kat(p) !== F.bayar) return false;
+        if (q && (p.nama + " " + p.no + " " + p.hp + " " + (p.asal || "") + " " + (p.nisn || "")).toLowerCase().indexOf(q) === -1) return false;
+        return true;
+    });
+    return rows.sort(function (a, b) { return (b.menunggu ? 1 : 0) - (a.menunggu ? 1 : 0) || String(b.no).localeCompare(String(a.no)); });
+}
+const CHIPS = [["", "Semua"], ["belum", "Belum"], ["butuh", "Butuh konfirmasi"], ["sebagian", "Sebagian"], ["lunas", "Lunas"], ["diterima", "Diterima"]];
+function gPendaftar() {
+    const cnt = function (k) { const f = F.bayar; F.bayar = k; const n = saring().length; F.bayar = f; return n; };
+    $("isi").innerHTML = `
+    <div class="grup-2kolom" style="margin-top:10px;">
+        <div class="field"><label style="margin-top:0;">Status</label><select id="fSt">${["", "Menunggu Verifikasi", "Perlu Perbaikan", "Terverifikasi", "Daftar Ulang", "Selesai"].map(function (s) { return `<option value="${s}" ${F.status === s ? "selected" : ""}>${s ? E(labelStatus({ status: s })) : "Semua Status"}</option>`; }).join("")}</select></div>
+        <div class="field"><label style="margin-top:0;">Cari (nama/no.reg/HP/sekolah)</label><input type="text" id="fCari" value="${E(F.cari)}" placeholder="Ketik untuk cari instan…"></div></div>
+    <div class="chips" id="chips">${CHIPS.map(function (c) { return `<button type="button" class="chip ${F.bayar === c[0] ? "aktif" : ""}" data-act="chip" data-k="${c[0]}">${c[1]} (${cnt(c[0])})</button>`; }).join("")}</div>
+    <div style="text-align:right;"><button type="button" data-act="refresh" style="padding:6px 10px; font-size:.7rem;">${UI.ikon("jam")} Perbarui Data</button></div>
+    <div id="tabel"></div>`;
+    $("fSt").addEventListener("change", function (e) { F.status = e.target.value; F.page = 1; gTabel(); });
+    $("fCari").addEventListener("input", function (e) { F.cari = e.target.value.trim(); F.page = 1; gTabel(); });
+    gTabel();
+}
+function gTabel() {
+    const rows = saring(), tp = Math.max(Math.ceil(rows.length / 20), 1); if (F.page > tp) F.page = tp;
+    const hal = rows.slice((F.page - 1) * 20, F.page * 20);
+    $("tabel").innerHTML = !hal.length ? '<div class="kartu teks-lembut" style="text-align:center;">Tidak ada data.</div>' : `
+    <div style="overflow-x:auto;"><table class="tb"><thead><tr><th>Nama · NISN</th><th>No. Reg</th><th>Asal Sekolah</th><th>Kelas</th><th>Status</th><th>Pembayaran</th></tr></thead><tbody>
+    ${hal.map(function (p) { return `<tr data-act="buka" data-no="${E(p.no)}"><td><strong>${E(p.nama)}</strong><div class="teks-kecil">${E(p.nisn || "-")}</div></td><td>${E(p.no)}</td><td>${E(p.asal || "-")}</td><td>${E(p.kelas || "-")}</td><td>${E(labelStatus(p))}</td><td>${teksBayar(p)}</td></tr>`; }).join("")}</tbody></table></div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;"><span class="teks-kecil">Halaman ${F.page} dari ${tp} (${rows.length} data)</span>
+    <div style="display:flex; gap:6px;"><button type="button" data-act="hal" data-d="-1" ${F.page <= 1 ? "disabled" : ""}>${UI.ikon("panahKiri")}</button><button type="button" data-act="hal" data-d="1" ${F.page >= tp ? "disabled" : ""}>${UI.ikon("panah")}</button></div></div>`;
+}
+
+// ---------------- DETAIL ----------------
+function gDetail() {
+    const p = P[noAktif], tx = (T[p.no] || []).slice().reverse(), admin = sesi.role === "admin";
+    $("isi").innerHTML = `
+    <button type="button" class="tombol teks" data-act="kembali" style="padding-left:0;">${UI.ikon("panahKiri")} Kembali</button>
+    <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap;"><div><h2 style="margin:4px 0 2px;">${E(p.nama)}</h2><div class="teks-lembut">${E(p.no)} · ${E(p.kelas || "-")} · ${E(p.jk || "-")}</div><div style="margin-top:6px;"><span class="badge ${p.status === "Selesai" ? "hijau" : (p.lunas ? "biru" : "amber")}">${E(labelStatus(p))}</span></div></div>
+    ${p.hp ? `<a class="tombol tombol-wa" target="_blank" rel="noreferrer" href="${UI.linkWA(p.hp, p.nama, "")}">${UI.ikon("wa")} Hubungi</a>` : ""}</div>
+    <div class="kartu" style="margin-top:12px;"><div class="bagian-judul">Ringkasan Biaya</div>
+        <div class="bi"><span>Biaya pendaftaran</span><span>${R(p.biaya)}</span></div>
+        <div class="bi"><span>Potongan${p.ket ? " — " + E(p.ket) : ""}</span><span>${p.potongan ? "- " + R(p.potongan) : "-"}</span></div>
+        <div class="bi"><span>Yang harus dibayar</span><span>${R(p.ambang)}</span></div>
+        <div class="bi"><span>Sudah dibayar (terkonfirmasi)</span><span>${R(p.total)}</span></div>
+        <div class="bi"><span>Sisa</span><span style="color:${p.sisa ? "var(--merah)" : "var(--hijau-700)"};">${R(p.sisa)}</span></div>
+        ${p.status === "Selesai" ? `<div class="teks-kecil" style="margin-top:6px;">Diterima oleh ${E(p.diterimaOleh || "-")}${p.tglDiterima ? " · " + UI.formatTanggal(p.tglDiterima) : ""}</div>` : ""}
+        ${p.lunas && p.status !== "Selesai" ? `<button type="button" class="utama blok" data-act="terima" style="margin-top:10px;">Tandai Diterima</button>` : ""}
+        ${p.status === "Selesai" ? `<button type="button" class="blok" data-act="batalTerima" style="margin-top:10px;">Batalkan Diterima</button>` : ""}</div>
+    <h3 class="jd">Riwayat Transaksi</h3>
+    ${tx.length ? tx.map(function (t) { return kartuTx(t, p, admin); }).join("") : '<div class="kartu teks-lembut" style="text-align:center;">Belum ada transaksi.</div>'}
+    <div class="kartu"><div class="bagian-judul">Catat Pembayaran Langsung</div>
+        <div class="grid-2"><div class="field"><label style="margin-top:0;">Jenis</label><select id="cJenis"><option>DP</option><option>Daftar Ulang</option></select></div><div class="field"><label style="margin-top:0;">Metode</label><select id="cMetode"><option>Tunai</option><option>Transfer</option></select></div></div>
+        <div class="field"><label>Nominal</label><input type="text" inputmode="numeric" id="cNominal" placeholder="mis. 100000"></div>
+        <div class="pesan-error-umum" id="cErr"></div><button type="button" class="utama blok" data-act="catat" style="margin-top:8px;">Catat &amp; Konfirmasi</button></div>
+    <div class="kartu"><div class="bagian-judul">Potongan Biaya</div>
+        <p class="teks-lembut" style="margin:0 0 8px;">${p.potongan ? "Saat ini " + R(p.potongan) + (p.ket ? " (" + E(p.ket) + ")" : "") + ". " : ""}Isi nominal baru untuk mengganti (0 = hapus). Maks. ${R(p.biaya)}.</p>
+        <div class="grid-2"><div class="field"><input type="text" inputmode="numeric" id="pNominal" placeholder="Nominal"></div><div class="field"><input type="text" id="pKet" placeholder="Keterangan"></div></div>
+        <div class="pesan-error-umum" id="pErr"></div><button type="button" class="blok" data-act="potongan" style="margin-top:8px;">Simpan Potongan</button></div>`;
+    ["cNominal", "pNominal"].forEach(function (id) { $(id).addEventListener("input", function (e) { e.target.value = e.target.value.replace(/\D/g, ""); }); });
+}
+function kartuTx(t, p, admin) {
+    const wajibBukti = t.metode !== "Tunai" && t.bukti, tanpaBukti = t.metode !== "Tunai" && !t.bukti;
+    const cls = t.status === "Dikonfirmasi" ? "hijau" : (t.status === "Ditolak" ? "merah" : "amber");
+    return `<div class="kartu" data-tx="${E(t.id)}"><div style="display:flex; justify-content:space-between;"><strong style="font-size:.8rem;">${E(t.jenis)} · ${E(t.metode)}</strong><strong style="color:var(--hijau-700);">${R(t.nominal)}</strong></div>
+    <div class="teks-kecil">Masuk ${UI.formatTanggal(t.tanggal)}</div>
+    <span class="badge ${cls}" style="margin-top:4px;">${E(t.status)}</span>${t.oleh ? `<div class="teks-kecil" style="margin-top:4px;">${t.status === "Ditolak" ? "Ditolak" : "Dikonfirmasi"} oleh <strong>${E(t.oleh)}</strong>${t.tglKonf ? " · " + UI.formatTanggal(t.tglKonf) : ""}</div>` : ""}
+    ${t.bukti ? `<button type="button" class="tombol teks" data-act="bukti" data-id="${E(t.id)}" style="padding-left:0;">Lihat bukti ${UI.ikon("panah")}</button>` : ""}
+    ${t.status === "Menunggu" ? `${tanpaBukti ? `<div class="catatan amber">${UI.ikon("info")}<span>Transfer belum ada bukti — belum bisa dikonfirmasi.</span></div>` : ""}
+        <div class="field"><label style="margin-top:6px; font-size:.72rem;">Nominal (koreksi bila salah ketik)</label><input type="text" inputmode="numeric" data-nom value="${t.nominal}"></div>
+        ${wajibBukti ? '<div class="teks-kecil" data-hint>Buka bukti dulu sebelum mengonfirmasi.</div>' : ""}
+        <div style="display:flex; gap:8px; margin-top:8px;"><button type="button" class="utama" style="flex:1;" data-act="konf" data-id="${E(t.id)}" ${wajibBukti || tanpaBukti ? "disabled" : ""}>Konfirmasi</button><button type="button" style="flex:1;" data-act="tolak" data-id="${E(t.id)}">Tolak</button></div>` : ""}
+    ${t.status === "Dikonfirmasi" ? `<div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;"><button type="button" data-act="kwitansi" data-id="${E(t.id)}">Kwitansi</button><button type="button" data-act="batalKonf" data-id="${E(t.id)}">Batalkan konfirmasi</button>${admin ? `<button type="button" data-act="koreksi" data-id="${E(t.id)}">Koreksi</button>` : ""}</div>` : ""}</div>`;
+}
+
+// ---------------- AKSI ----------------
+function modal(o) {
+    return new Promise(function (res) {
+        const l = document.createElement("div"); l.className = "modal-latar";
+        l.innerHTML = `<div class="modal-kotak"><h3 style="margin:0 0 8px;">${E(o.judul)}</h3><div class="teks-lembut" style="margin-bottom:10px;">${o.html || ""}</div>${o.area ? `<textarea id="mIn" rows="3" placeholder="${E(o.ph || "")}"></textarea>` : ""}<div class="pesan-error-umum" id="mErr"></div><div style="display:flex; gap:8px; margin-top:14px;"><button type="button" id="mB" style="flex:1;">Batal</button><button type="button" class="utama" id="mO" style="flex:1;">${E(o.ok || "OK")}</button></div></div>`;
+        document.body.appendChild(l);
+        l.querySelector("#mB").onclick = function () { l.remove(); res(null); };
+        l.querySelector("#mO").onclick = function () {
+            const v = o.area ? l.querySelector("#mIn").value.trim() : ""; const d = o.ambil ? o.ambil(l) : null;
+            if ((o.area && !v) || (d && d.salah)) { const e = l.querySelector("#mErr"); e.textContent = (d && d.salah) || "Alasan wajib diisi."; e.classList.add("tampil"); return; }
+            l.remove(); res({ v: v, d: d });
+        };
+    });
+}
+async function jalan(btn, fn, okMsg) {
+    const asal = btn.innerHTML; btn.disabled = true; btn.innerHTML = UI.ikon("spinner") + " Memproses…";
+    try { const r = await fn(); if (!r.ok) throw new Error(r.pesan); UI.toast(okMsg || r.pesan || "Berhasil."); await muat(true); }
+    catch (err) { UI.toast(err.message || "Gagal.", "error"); btn.disabled = false; btn.innerHTML = asal; }
+}
+const txById = function (id) { return D.transaksi.filter(function (t) { return t.id === id; })[0]; };
+async function klik(e) {
+    const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
+    const a = b.dataset.act, id = b.dataset.id, p = P[noAktif];
+    if (a === "buka") { noAktif = b.dataset.no; view = "detail"; gambar(); window.scrollTo(0, 0); }
+    else if (a === "kembali") { view = "pendaftar"; noAktif = null; gambar(); }
+    else if (a === "kat") { F.bayar = b.dataset.k; F.status = ""; F.cari = ""; F.page = 1; view = "pendaftar"; gambar(); }
+    else if (a === "butuh") { F.bayar = "butuh"; F.status = ""; F.cari = ""; F.page = 1; view = "pendaftar"; gambar(); }
+    else if (a === "chip") { F.bayar = b.dataset.k; F.page = 1; gPendaftar(); }
+    else if (a === "hal") { F.page += Number(b.dataset.d); gTabel(); }
+    else if (a === "refresh") jalan(b, function () { return Promise.resolve({ ok: true }); }, "Data diperbarui.");
+    else if (a === "bukti") { const ok = await UI.bukaFile("bukti", id); if (ok) { const k = b.closest("[data-tx]"), kf = k.querySelector('[data-act="konf"]'); if (kf) kf.disabled = false; const h = k.querySelector("[data-hint]"); if (h) h.textContent = "Bukti sudah dibuka — silakan konfirmasi jika sesuai."; } }
+    else if (a === "konf") { const nom = b.closest("[data-tx]").querySelector("[data-nom]").value.replace(/\D/g, ""); if (!+nom) { UI.toast("Nominal harus lebih dari 0.", "error"); return; } if (+nom > p.sisa) { UI.toast("Nominal " + R(+nom) + " melebihi sisa tagihan " + R(p.sisa) + ".", "error"); return; } jalan(b, function () { return API.adminKonfirmasiPembayaran(id, "Dikonfirmasi", "", nom); }, "Pembayaran dikonfirmasi."); }
+    else if (a === "tolak" || a === "batalKonf") { const m = await modal({ judul: a === "tolak" ? "Tolak Pembayaran" : "Batalkan Konfirmasi", html: "Tulis alasan (tercatat bersama nama Anda).", area: true, ok: a === "tolak" ? "Tolak" : "Batalkan" }); if (m) jalan(b, function () { return API.adminKonfirmasiPembayaran(id, "Ditolak", m.v); }, a === "tolak" ? "Pembayaran ditolak." : "Konfirmasi dibatalkan."); }
+    else if (a === "catat") {
+        const eb = $("cErr"); eb.classList.remove("tampil"); const nom = +$("cNominal").value;
+        if (!nom) { eb.textContent = "Isi nominal pembayaran."; eb.classList.add("tampil"); return; }
+        if (p.ambang > 0 && nom > p.sisa) { eb.textContent = "Nominal " + R(nom) + " melebihi sisa tagihan " + R(p.sisa) + "."; eb.classList.add("tampil"); return; }
+        const m = await modal({ judul: "Konfirmasi Pembayaran", html: `Catat <strong style="font-size:1.1rem;">${R(nom)}</strong> (${E($("cJenis").value)}, ${E($("cMetode").value)}) untuk <strong>${E(p.nama)}</strong>? Sisa setelah ini: <strong>${R(Math.max(0, p.sisa - nom))}</strong>.`, ok: "Ya, Catat" });
+        if (m) jalan(b, function () { return API.adminInputPembayaran(p.no, $("cJenis").value, $("cMetode").value, String(nom)); }, "Pembayaran tercatat.");
+    }
+    else if (a === "potongan") { const eb = $("pErr"); eb.classList.remove("tampil"); const n = +$("pNominal").value || 0; if (n > p.biaya) { eb.textContent = "Potongan melebihi biaya pendaftaran."; eb.classList.add("tampil"); return; } if (n > 0 && !$("pKet").value.trim()) { eb.textContent = "Keterangan wajib diisi."; eb.classList.add("tampil"); return; } jalan(b, function () { return API.adminSetPotongan(p.no, String(n), $("pKet").value.trim()); }, "Potongan disimpan."); }
+    else if (a === "terima") { const m = await modal({ judul: "Tandai Diterima", html: `<strong>${E(p.nama)}</strong> sudah lunas (${R(p.total)} dari ${R(p.ambang)}). Pastikan pembayaran sudah diperiksa, lalu tandai Diterima.`, ok: "Ya, Diterima" }); if (m) jalan(b, function () { return API.adminTerimaPendaftar(p.no, "terima", ""); }, "Pendaftar ditandai Diterima."); }
+    else if (a === "batalTerima") { const m = await modal({ judul: "Batalkan Diterima", html: "Status kembali ke Lunas (menunggu diterima). Tulis alasan.", area: true, ok: "Batalkan" }); if (m) jalan(b, function () { return API.adminTerimaPendaftar(p.no, "batal", m.v); }, "Penerimaan dibatalkan."); }
+    else if (a === "koreksi") {
+        const t = txById(id);
+        const m = await modal({ judul: "Koreksi Pembayaran", html: `<label>Nominal</label><input type="text" inputmode="numeric" id="kN" value="${t.nominal}"><label>Jenis</label><select id="kJ"><option ${t.jenis === "DP" ? "selected" : ""}>DP</option><option ${t.jenis === "Daftar Ulang" ? "selected" : ""}>Daftar Ulang</option></select><label>Metode</label><select id="kM"><option ${t.metode === "Tunai" ? "selected" : ""}>Tunai</option><option ${t.metode === "Transfer" ? "selected" : ""}>Transfer</option></select>`, area: true, ph: "Alasan koreksi (wajib)", ok: "Simpan",
+            ambil: function (l) { const n = l.querySelector("#kN").value.replace(/\D/g, ""); return +n ? { n: n, j: l.querySelector("#kJ").value, m: l.querySelector("#kM").value } : { salah: "Nominal harus lebih dari 0." }; } });
+        if (m) jalan(b, function () { return API.adminEditPembayaran(id, { nominal: m.d.n, jenisPembayaran: m.d.j, metode: m.d.m, alasan: m.v }); }, "Pembayaran dikoreksi.");
+    }
+    else if (a === "kwitansi") kwitansi(txById(id));
+    else if (a === "lapHarian") lapHarian($("tglLap").value);
+    else if (a === "csv") csv();
+}
+
+// ---------------- CETAK & EKSPOR (semua di browser) ----------------
+function kop(judul) { return { judulDok: judul, subJudul1: "SPMB TA " + (cfg.TAHUN_AJARAN || "-"), subJudul2: (cfg.NAMA_SEKOLAH || "").toUpperCase() }; }
+function kwitansi(t) {
+    const p = P[t.no], sah = (T[t.no] || []).filter(function (x) { return x.status === "Dikonfirmasi"; });
+    const urut = sah.indexOf(sah.filter(function (x) { return x.id === t.id; })[0]) + 1;
+    let kum = 0; for (let i = 0; i < urut; i++) kum += sah[i].nominal;
+    const baris = [["Telah terima dari", p.nama], ["No. Pendaftaran", p.no], ["Untuk pembayaran", t.jenis + " (" + t.metode + ")"], ["Jumlah", R(t.nominal)], ["Tanggal", UI.formatTanggal(tglEf(t))], ["Sisa tagihan setelah ini", R(Math.max(0, p.ambang - kum))], ["Diterima oleh", t.oleh || "-"]];
+    UI.cetakHalaman("Kwitansi " + p.no, `<div class="nama-besar">KWITANSI KW-${E(p.no)}-${p2(urut)}</div><table>${baris.map(function (r) { return `<tr><td>${E(r[0])}</td><td>${E(r[1])}</td></tr>`; }).join("")}</table>`, kop("KWITANSI PEMBAYARAN"));
+}
+function lapHarian(tgl) {
+    const rows = D.transaksi.filter(function (t) { return t.status === "Dikonfirmasi" && hari(tglEf(t)) === tgl; }), tot = {}; let sum = 0;
+    rows.forEach(function (t) { tot[t.metode] = (tot[t.metode] || 0) + t.nominal; sum += t.nominal; });
+    if (!rows.length) { UI.toast("Tidak ada pembayaran terkonfirmasi pada tanggal itu."); return; }
+    UI.cetakHalaman("Laporan Harian " + tgl, `<div class="sub">Tanggal ${E(tgl)} — berdasarkan tanggal konfirmasi</div><table><tr><td>Nama · No. Reg</td><td>Jenis/Metode · Nominal · Petugas</td></tr>${rows.map(function (t) { const p = P[t.no] || {}; return `<tr><td>${E(p.nama || "-")}<br>${E(t.no)}</td><td>${E(t.jenis)} / ${E(t.metode)}<br>${R(t.nominal)} · ${E(t.oleh || "-")}</td></tr>`; }).join("")}<tr><td>TOTAL (${rows.length} transaksi)</td><td>${R(sum)}<br>${Object.keys(tot).map(function (k) { return E(k) + " " + R(tot[k]); }).join(" · ")}</td></tr></table>`, kop("LAPORAN KEUANGAN HARIAN"));
+}
+function csv() {
+    const kol = ["PAYMENT_ID", "NO_PENDAFTARAN", "NAMA", "JENIS", "METODE", "NOMINAL", "STATUS", "TANGGAL_MASUK", "TANGGAL_KONFIRMASI", "DIPROSES_OLEH"];
+    const esc = function (v) { const s = String(v == null ? "" : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const isi = D.transaksi.map(function (t) { return [t.id, t.no, (P[t.no] || {}).nama, t.jenis, t.metode, t.nominal, t.status, t.tanggal, t.tglKonf, t.oleh].map(esc).join(","); });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + [kol.join(",")].concat(isi).join("\r\n")], { type: "text/csv;charset=utf-8;" }));
+    a.download = "transaksi_spmb_" + hari(new Date()) + ".csv"; a.click(); URL.revokeObjectURL(a.href);
+}
+mulai();
+</script>
+</body>
+</html>

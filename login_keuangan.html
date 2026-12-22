@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Login Keuangan — SPMB Mudacil</title>
+<link rel="stylesheet" href="assets/css/style.css?v=20261101">
+</head>
+<body>
+<div class="bungkus">
+    <div class="kop">
+        <div class="lambang">S</div>
+        <div>
+            <div class="nama-sistem" id="txtNamaAplikasi">SPMB<span>Mudacil</span></div>
+            <div class="nama-sekolah" id="txtNamaSekolah">Keuangan</div>
+        </div>
+    </div>
+    <div class="isi">
+        <div style="text-align:center; margin:8px 0 18px;">
+            <h1>Login Keuangan</h1>
+            <p class="teks-lembut">Khusus bagian pembayaran (bendahara/petugas/admin).</p>
+        </div>
+        <label style="margin-top:0;">Email</label>
+        <input type="text" id="f_email" autocomplete="username">
+        <label>Password</label>
+        <input type="password" id="f_password" autocomplete="current-password">
+        <label>PIN (6 digit)</label>
+        <input type="password" id="f_pin" maxlength="6" inputmode="numeric" placeholder="••••••">
+        <div class="pesan-error-umum" id="errorLogin"></div>
+        <button class="utama blok" id="btnLogin" style="margin-top:18px;">Masuk Halaman Keuangan</button>
+    </div>
+</div>
+<script src="assets/js/config.js"></script>
+<script src="assets/js/api.js?v=20261212"></script>
+<script src="assets/js/ui.js?v=20261101"></script>
+<script>
+    // Sudah login sebagai petugas/admin (mis. dari sekolah.html)? Langsung masuk, tidak perlu login ulang.
+    (function () {
+        const s = API.sesiInfo();
+        if (s.adaToken && (s.role === "admin" || s.role === "petugas")) window.location.href = "keuangan.html";
+    })();
+    UI.pasangToggleSandi();
+    API.getConfig().then(function (r) {
+        if (r.ok && r.data) {
+            if (r.data.NAMA_APLIKASI) document.getElementById("txtNamaAplikasi").innerHTML = r.data.NAMA_APLIKASI;
+            if (r.data.NAMA_SEKOLAH) document.getElementById("txtNamaSekolah").textContent = r.data.NAMA_SEKOLAH;
+        }
+    }).catch(function () { /* bukan blocking */ });
+
+    async function masuk() {
+        const email = document.getElementById("f_email").value.trim();
+        const password = document.getElementById("f_password").value;
+        const pin = document.getElementById("f_pin").value.trim();
+        const eb = document.getElementById("errorLogin");
+        eb.classList.remove("tampil");
+        if (!email || !password || !pin) { eb.textContent = "Mohon lengkapi Email, Password, dan PIN."; eb.classList.add("tampil"); return; }
+        const btn = document.getElementById("btnLogin");
+        btn.disabled = true; btn.innerHTML = UI.ikon("spinner") + " Memeriksa…";
+        try {
+            const res = await API.loginSekolah(email, password, pin);
+            if (!res.ok) throw new Error(res.pesan || "Login gagal.");
+            window.location.href = "keuangan.html";
+        } catch (err) {
+            eb.textContent = err.message; eb.classList.add("tampil");
+            btn.disabled = false; btn.textContent = "Masuk Halaman Keuangan";
+        }
+    }
+    document.getElementById("btnLogin").addEventListener("click", masuk);
+    document.getElementById("f_pin").addEventListener("keydown", function (e) { if (e.key === "Enter") masuk(); });
+</script>
+</body>
+</html>
