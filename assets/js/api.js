@@ -646,6 +646,16 @@ const API = (() => {
     }
 
     /** [PETUGAS/ADMIN] Riwayat aktivitas satu pendaftar (dari LOG_AKTIVITAS). */
+    /** [PETUGAS/ADMIN] Data keuangan: ringkasan per pendaftar + semua transaksi (read-only). */
+    async function adminKeuangan() {
+        return _get({ action: "adminKeuangan" }, true);
+    }
+
+    /** [PETUGAS/ADMIN] Lunas -> Diterima (aksi "terima") atau batalkan (aksi "batal", alasan wajib). */
+    async function adminTerimaPendaftar(noPendaftaran, aksi, alasan) {
+        return _post({ action: "adminTerimaPendaftar", noPendaftaran, aksi, alasan: alasan || "" }, true, true);
+    }
+
     async function adminGetRiwayat(noPendaftaran) {
         return _get({ action: "adminGetRiwayat", noPendaftaran }, true);
     }
@@ -690,6 +700,8 @@ const API = (() => {
         swrHapus,
         adminGetPengumuman,
         adminEditPembayaran,
+        adminKeuangan,
+        adminTerimaPendaftar,
         adminGetRiwayat,
         logout,
         hapusSesiLokal,
